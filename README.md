@@ -2,14 +2,15 @@
 
 A small [Hermes Agent](https://github.com/NousResearch/hermes-agent) memory-provider plugin that uses [MemPalace](https://github.com/MemPalace/mempalace) for automatic semantic recall.
 
-When enabled, Hermes searches your local MemPalace before each turn and injects relevant past context as a fenced `<memory-context>` block. This gives Hermes automatic recall from MemPalace without requiring the model to explicitly call a MemPalace MCP tool.
+When enabled, Hermes recalls relevant past context from your local MemPalace and injects it as a fenced `<memory-context>` block. Recall runs on a background worker, so a slow palace search never blocks the turn: `prefetch()` serves the last completed result and the next turn reuses it. This gives Hermes automatic recall from MemPalace without requiring the model to explicitly call a MemPalace MCP tool.
 
 ## What this plugin does
 
 - Registers a context-only Hermes `MemoryProvider` named `mempalace`.
-- Runs `mempalace search <query> --results 3` before each user turn.
+- Runs `mempalace search <query> --results 3` on a background worker, not on the turn's critical path.
+- Caches the last result per query, reuses it for a short TTL, and reuses older results only when the new prompt shares a token with the query that produced them.
 - Extracts only drawer content lines from the CLI output.
-- Fails open: if MemPalace is unavailable, slow, or returns no matches, Hermes continues normally with no injected context.
+- Fails open: if MemPalace is unavailable, slow, or returns no matches, Hermes continues normally with no injected context. On a cold cache the first turn after startup has no recall; the result is served on a later turn.
 - Exposes **no LLM tools**. MemPalace MCP tools remain separate for explicit search/write operations.
 
 ## What this plugin does not do
@@ -82,7 +83,8 @@ The provider implements `agent.memory_provider.MemoryProvider`:
 - `name` returns `mempalace`.
 - `is_available()` runs `mempalace status`.
 - `system_prompt_block()` tells Hermes that MemPalace automatic recall is active.
-- `prefetch(query)` runs `mempalace search`, extracts `>`-prefixed drawer content lines, and returns:
+- `queue_prefetch(query)` enqueues a background `mempalace search`; it never waits for the CLI.
+- `prefetch(query)` returns the cached result for that query (or a recent related one) and never runs the CLI inline, so the manager's prefetch budget cannot drop it:
 
 ```xml
 <memory-context>
@@ -91,7 +93,10 @@ The provider implements `agent.memory_provider.MemoryProvider`:
 </memory-context>
 ```
 
+- `on_session_switch(..., reset=True)` and `shutdown()` drop cached recall so a new conversation or a dead provider cannot inherit a stale result.
 - `get_tool_schemas()` returns `[]`, making this a context-only provider.
+
+Recall is asynchronous: the first turn after Hermes starts (or after a reset) may have no injected context while the cache warms, and a result produced for one query is only reused for up to 15 minutes when the next prompt shares a token with it.
 
 ## Privacy and security
 
