@@ -1,6 +1,6 @@
 name: mempalace
 description: "MemPalace memory — semantic search over past conversations and knowledge"
-version: "1.0.0"
+version: "1.0.1"
 author: Sam Russell
 license: MIT
 metadata:
